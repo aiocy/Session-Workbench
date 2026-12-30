@@ -1,0 +1,15 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Session Workbench",
+  "version": "0.2.0",
+  "identifier": "io.github.aiocy.sessionworkbench",
+  "build": {"frontendDist": "bootstrap"},
+  "app": {"windows": [], "security": {"capabilities": []}},
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": ["icons/icon.ico"],
+    "externalBin": ["binaries/session-workbench-engine"],
+    "windows": {"webviewInstallMode": {"type": "offlineInstaller", "silent": true}}
+  }
+}

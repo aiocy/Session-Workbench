@@ -4,3 +4,9 @@ __pycache__/
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
+node_modules/
+reader/dist/
+src-tauri/target/
+src-tauri/binaries/*.exe
+build/
+dist/

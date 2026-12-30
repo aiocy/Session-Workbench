@@ -1,0 +1,52 @@
+name: Windows Tauri
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.12.3
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: reader/pnpm-lock.yaml
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Build CC Switch reader
+        working-directory: reader
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec vite build
+      - name: Build bundled conversation engine
+        shell: pwsh
+        run: |
+          python -m pip install "pyinstaller==6.16.0" "zstandard==0.24.0"
+          python -m PyInstaller --noconfirm --onefile --name session-workbench-engine --add-data "reader/dist;reader/dist" server.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item dist/session-workbench-engine.exe src-tauri/binaries/session-workbench-engine-x86_64-pc-windows-msvc.exe
+      - name: Build Tauri Windows installer
+        shell: pwsh
+        run: |
+          & ./reader/node_modules/.bin/tauri.cmd build --target x86_64-pc-windows-msvc --bundles nsis
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Session-Workbench-Windows-x64
+          path: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error

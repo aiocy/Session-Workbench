@@ -1,13 +1,42 @@
-# 会话工作台
+# Session Workbench
 
-Windows 本地工具，支持 Codex 和 Antigravity。解压后双击 **Start.cmd**，浏览器会打开工作台。需要 Python 3.10 或更新版本。读取 Codex 压缩历史时，另外需要 Python 3.14 或 Node.js 22.15 及以上。关闭启动器的窗口即可退出。
+Windows 上的本地会话阅读器，支持 Codex 和 Antigravity。应用使用 **Tauri 2 + WebView2**。会话解析与数据库同步引擎随安装包一起分发，运行时无需单独装 Python、Node.js 或 Rust。
 
-- 左栏按来源、标题、会话 ID 或工作区筛选。中栏可搜索当前会话的正文，查看原始事件，以及单独筛选 API 错误、失败工具调用和运行警告。
-- 右栏显示 Codex 的逻辑分支与物理文件版本。工具会沿 `history_base` 指定的版本和边界读取 JSONL 或 Zstandard 前缀文件，避免把 Fork 后源会话新增的对话混进分支。如果历史文件已经缺失，界面会标出来。
-- Antigravity 优先读取导出日志，并补充数据库中的失败步骤。没有 JSONL 的分支直接从会话数据库读取。未被程序写入任何本地存储的 API 失败无法恢复。
-- 「编辑草稿」「从草稿删去」「草稿保留到此」支持逐条修改、删除、恢复和导出。草稿保存在 `%LOCALAPPDATA%\SessionWorkbench\drafts.sqlite`，可以在「显示已删除」里恢复单条。导出保存的是当前筛选下的可见内容，格式是通用 JSONL，供阅读或进一步处理。
-- Codex 的原生按钮通过本机 App Server 为当前分页会话按完整轮次执行 Fork 或截断。原生操作由本机 codex.exe 执行，请先结束该会话正在进行的回复。历史版本、旧版非分页会话和草稿中的单条修改不通过这些按钮写入 Codex。
-- Antigravity 的原生截断需要先完全退出 Antigravity。工具备份目标会话数据库、共享索引及将被修改的日志，然后截断该会话。备份在 `%LOCALAPPDATA%\SessionWorkbench\backups`。如果要恢复原生截断，请先退出 Antigravity，并只恢复目标会话的数据与索引记录，避免覆盖备份之后其他会话的更新。
-- 工具只在 `127.0.0.1` 监听，不上传会话。可用 `CODEX_HOME`、`AGY_HOME` 指定其他本机存储位置，也可以用 `SESSION_WORKBENCH_DATA` 指定草稿及备份目录。
+## 下载
 
-Antigravity 的用户提示词与工具错误分类移植自 [CC Switch 的 Antigravity 解析器](https://github.com/farion1231/cc-switch/blob/72f771a66f8aedafb08afe6332881ed6c99e96f9/src-tauri/src/session_manager/providers/agy.rs)。Codex 适配参考了 [CC Switch 的 Codex 解析器](https://github.com/farion1231/cc-switch/blob/72f771a66f8aedafb08afe6332881ed6c99e96f9/src-tauri/src/session_manager/providers/codex.rs)。随包保留 MIT 许可。
+打开 [Windows Tauri 构建](https://github.com/aiocy/Session-Workbench/actions/workflows/windows.yml)，选择最近一次成功的运行，下载 **Session-Workbench-Windows-x64**，解压并运行 `*-setup.exe`。安装包包含 WebView2 离线安装支持。
+
+`main` 每次推送会触发 GitHub Actions，Windows x64 runner 先构建会话阅读器，再把 Python 引擎及 Zstandard 解码器打包为 Tauri sidecar，最后产出 NSIS 安装包。也可在 Actions 手动运行。
+
+## 会话与写回
+
+- 列表和阅读器复用 CC Switch 的会话组件，保留对话布局、工具执行折叠、轮次目录和会话内查找。
+- Codex 同时显示逻辑 Fork 和实际历史文件版本，可沿 `history_base` 读取 JSONL 与 Zstandard 压缩基底。缺失的历史文件会标明。
+- 失败视图合并可读的错误事件、工具结果和诊断日志。本机从未记录的请求失败无法恢复。
+- 原生截断按 Antigravity 的回复步骤或 Codex 的完整轮次执行。Codex Fork 和截断由官方 App Server 完成。
+- 文本「写回原会话」只在目标应用正常退出后执行。Antigravity 同步步骤数据库、已有 JSONL、日志分块和搜索索引。Codex 为当前分页会话生成新的物理日志版本，切换会话索引，并同步投影中的正文和字节偏移，旧版本继续供既有分支引用。
+- 暂不原生移除任意历史中间条目。逐条隐藏和还原作用于工作台，原生删除历史通过截断完成。多媒体、不可唯一定位或仅存在于基底中的消息不会被强制写入。
+- 备份和本机标注保存在 `%LOCALAPPDATA%\SessionWorkbench`。写回不回滚项目文件或 Git 提交。
+
+## 上游与许可
+
+- [CC Switch](https://github.com/farion1231/cc-switch/tree/72f771a66f8aedafb08afe6332881ed6c99e96f9)，快照 `72f771a66f8aedafb08afe6332881ed6c99e96f9`。会话列表、阅读器、样式和相关组件来自该项目，Antigravity 解析有移植。上游采用 [MIT 许可](CC-Switch-LICENSE.txt)。
+- [Tauri 2](https://v2.tauri.app/) 负责桌面窗口、运行时管理及 Windows 安装包。
+- [Codex App Server](https://github.com/openai/codex/tree/main/codex-rs/app-server) 的 JSON-RPC 协议用于原生 `thread/fork` 与 `thread/revert`。接口以本机 `codex app-server generate-json-schema --experimental` 的输出为准。
+
+## 本地协议
+
+Tauri 启动随包引擎，引擎绑定随机端口 `127.0.0.1`，通过标准输出向 Tauri 交付启动地址。网页从地址片段取随机会话令牌，API 调用必须附带 `X-Workbench-Token`。引擎校验本地 Host，请求和会话内容只在本机处理。
+
+| 请求 | 用途 |
+| --- | --- |
+| `GET /api/catalog` | 会话索引 |
+| `GET /api/reader?key=&version=&offset=` | 分页正文、历史链和物理版本 |
+| `GET /api/entry?key=&version=&entry=` | 单条原始记录 |
+| `POST /api/action?key=&version=` | 接收 `action`、`target`，正文写回另传 `text` |
+
+Antigravity 适配按本机 `conversation_summaries.db`、`conversations/*.db` 和 `brain/*/.system_generated/logs` 的格式实现。两个应用的磁盘布局可能随版本改变，格式和状态检查失败时会停止写入。
+
+## 开发
+
+Win x64 本地打包需要 Node.js 22、pnpm 10、Python 3.11、Rust stable、MSVC Build Tools 和 Windows SDK。构建命令见 [Windows workflow](.github/workflows/windows.yml)。

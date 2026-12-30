@@ -86,6 +86,17 @@ def open_rollout(path):
         with zstd.open(path, "rb") as handle:
             yield handle
         return
+    try:
+        import zstandard
+    except ImportError:
+        zstandard=None
+    if zstandard:
+        import io
+        with path.open("rb") as source:
+            with zstandard.ZstdDecompressor().stream_reader(source,read_across_frames=True) as raw:
+                with io.BufferedReader(raw) as stream:
+                    yield stream
+        return
     node = shutil.which("node")
     if not node:
         raise OSError("读取 .jsonl.zst 需要 Node.js 22.15+ 或 Python 3.14+")

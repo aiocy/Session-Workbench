@@ -6,6 +6,7 @@ import functools
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import mimetypes
 import os
 from pathlib import Path
 import queue
@@ -13,15 +14,18 @@ import secrets
 import shutil
 import sqlite3
 import subprocess
+import sys
 import threading
 from urllib.parse import parse_qs, urlsplit
 import webbrowser
 
 import adapters
 import agy_write
+import message_sync
 
 ROOT = Path(__file__).resolve().parent
 TOKEN = secrets.token_urlsafe(32)
+READER = ROOT / "reader" / "dist"
 LOCK = threading.RLock()
 CATALOG = None
 CACHE = collections.OrderedDict()
@@ -201,7 +205,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control","no-store")
         self.send_header("X-Content-Type-Options","nosniff")
         self.send_header("Referrer-Policy","no-referrer")
-        self.send_header("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+        self.send_header("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
         if attachment:
             self.send_header("Content-Disposition",'attachment; filename="conversation.jsonl"')
         self.end_headers()
@@ -219,11 +223,12 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}":
                 self.send({"error":"Invalid host"},403)
                 return
-            static = {"/":("index.html","text/html"),"/app.css":("app.css","text/css"),"/app.js":("app.js","text/javascript")}
-            if not post and url.path in static:
-                path,mime=static[url.path]
-                self.send((ROOT/path).read_bytes(),kind=mime+"; charset=utf-8")
-                return
+            if not post and (READER/"index.html").is_file() and (url.path=="/" or url.path.startswith("/assets/")):
+                requested=READER/("index.html" if url.path=="/" else url.path.lstrip("/"))
+                if requested.resolve().is_relative_to(READER.resolve()) and requested.is_file():
+                    mime=mimetypes.guess_type(requested.name)[0] or "application/octet-stream"
+                    self.send(requested.read_bytes(),kind=mime+"; charset=utf-8")
+                    return
             if not hmac.compare_digest(self.headers.get("X-Workbench-Token",""),TOKEN):
                 self.send({"error":"请通过启动器打开此页面"},403)
                 return
@@ -261,10 +266,40 @@ class Handler(BaseHTTPRequestHandler):
                         catalog(True)
                     self.send({"backup":backup})
                     return
+                if action=="native-edit":
+                    replacement=obj.get("text")
+                    if row["kind"] not in ("assistant","user") or not isinstance(replacement,str) or not replacement.strip() or len(replacement)>500_000:
+                        raise ValueError("只支持写回非空的单条文本消息")
+                    with LOCK:
+                        if item["harness"]=="agy" and row["turn"].isdigit():
+                            backup=message_sync.sync_agy(adapters.AGY,item["id"],int(row["turn"]),row["kind"],
+                                row["text"],replacement,data_dir()/"backups")
+                        elif version==item.get("version") and target.startswith("c:item:"):
+                            backup=message_sync.sync_codex(adapters.CODEX,item["id"],row["turn"],
+                                row["raw"]["id"],row["kind"],row["text"],replacement,data_dir()/"backups")
+                        else:
+                            raise ValueError("此消息只存在于历史基底或旧文件版本，不能原地写回")
+                        update_draft(scope,target,"restore",{})
+                        catalog(True)
+                    self.send({"backup":backup})
+                    return
                 update_draft(scope,target,action,obj)
                 self.send({"ok":True})
                 return
             visible,cut=draft_rows(scope,rows,param("hidden")=="1")
+            if url.path=="/api/reader" and not post:
+                offset=max(0,int(param("offset","0")))
+                slim=[]
+                for row in visible[offset:offset+240]:
+                    cap=30000 if row["kind"] in ("user","assistant") else 4000
+                    r={k:v for k,v in row.items() if k!="raw"}
+                    if len(r["text"])>cap:
+                        r["text"]=r["text"][:cap]+"…"
+                    slim.append(r)
+                self.send(dict(rows=slim,total=len(visible),item=item,lineage=lineage,version=version,
+                    versions=catalog().by_thread.get(item["id"],[]) if item["harness"]=="codex" else [],
+                    issues=issues))
+                return
             if url.path=="/api/entry" and not post:
                 row=next((r for r in visible if r["key"]==param("entry")),None)
                 if not row:
@@ -298,8 +333,8 @@ class Handler(BaseHTTPRequestHandler):
                            versions=versions,version=version,lineage=lineage,counts=collections.Counter(r["kind"] for r in visible)))
         except (BrokenPipeError, ConnectionResetError):
             pass
-        except (ValueError,OSError,sqlite3.Error) as exc:
-            self.send({"error":str(exc)},400)
+        except (ValueError,OSError,sqlite3.Error,AssertionError,StopIteration) as exc:
+            self.send({"error":str(exc) or "当前会话的存储格式不受支持"},400)
 
 
 def main():
@@ -308,7 +343,8 @@ def main():
     args=parser.parse_args()
     server=ThreadingHTTPServer(("127.0.0.1",0),Handler)
     url=f"http://127.0.0.1:{server.server_port}/#{TOKEN}"
-    print(url,flush=True)
+    if sys.stdout:
+        print(url,flush=True)
     if not args.no_browser:
         webbrowser.open(url)
     try:
