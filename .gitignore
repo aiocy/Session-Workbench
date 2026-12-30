@@ -10,3 +10,4 @@ src-tauri/target/
 src-tauri/binaries/*.exe
 build/
 dist/
+/*-setup.exe

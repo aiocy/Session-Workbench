@@ -42,6 +42,7 @@ jobs:
           python -m pip install "pyinstaller==6.16.0" "zstandard==0.24.0"
           python -m PyInstaller --noconfirm --onefile --name session-workbench-engine --add-data "reader/dist;reader/dist" server.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force -Path src-tauri/binaries | Out-Null
           Copy-Item dist/session-workbench-engine.exe src-tauri/binaries/session-workbench-engine-x86_64-pc-windows-msvc.exe
       - name: Smoke test the packaged local reader
         shell: pwsh
