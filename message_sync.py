@@ -326,8 +326,8 @@ def sync_codex(base,sid,turn,item_id,role,previous,new,backup_home,closed=ensure
 
 
 def safe_replace_item(item,role,old,new):
-    if role=="assistant":
-        if item.get("text")!=old:
+    if role=="assistant" and "text" in item:
+        if item["text"]!=old:
             return None
         return dict(item,text=new)
     text=item.get("content")

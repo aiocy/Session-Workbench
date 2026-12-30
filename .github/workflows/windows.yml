@@ -3,6 +3,9 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+concurrency:
+  group: windows-tauri-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -40,6 +43,27 @@ jobs:
           python -m PyInstaller --noconfirm --onefile --name session-workbench-engine --add-data "reader/dist;reader/dist" server.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item dist/session-workbench-engine.exe src-tauri/binaries/session-workbench-engine-x86_64-pc-windows-msvc.exe
+      - name: Smoke test the packaged local reader
+        shell: pwsh
+        run: |
+          $engine = Start-Process -FilePath (Resolve-Path dist/session-workbench-engine.exe) -ArgumentList '--no-browser' -WindowStyle Hidden -RedirectStandardOutput engine.stdout -RedirectStandardError engine.stderr -PassThru
+          try {
+            $url = $null
+            for ($i = 0; $i -lt 120; $i++) {
+              if ($engine.HasExited) { throw 'Session engine exited on startup' }
+              $url = Get-Content -LiteralPath engine.stdout -TotalCount 1 -ErrorAction SilentlyContinue
+              if ($url -like 'http://127.0.0.1:*') { break }
+              Start-Sleep -Milliseconds 250
+            }
+            if ($url -notlike 'http://127.0.0.1:*') { throw 'Session engine did not start' }
+            $parts = $url.Split('#', 2)
+            $index = Invoke-WebRequest -Uri $parts[0]
+            if ($index.Content -notmatch '/assets/index-') { throw 'Bundled CC Switch reader was not served' }
+            $catalog = Invoke-RestMethod -Uri ($parts[0] + 'api/catalog') -Headers @{'X-Workbench-Token'=$parts[1]}
+            if ($null -eq $catalog.items) { throw 'Bundled session engine did not return a catalog' }
+          } finally {
+            if (!$engine.HasExited) { Stop-Process -Id $engine.Id }
+          }
       - name: Build Tauri Windows installer
         shell: pwsh
         run: |
