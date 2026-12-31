@@ -2,11 +2,13 @@ import {useEffect,useMemo,useRef,useState} from "react";
 import {createRoot} from "react-dom/client";
 import i18n from "i18next";
 import {initReactI18next} from "react-i18next";
-import {ChevronRight,Folder,GitFork,Layers,RefreshCw,Search} from "lucide-react";
+import {ChevronRight,Download,Folder,GitFork,Layers,RefreshCw,Search} from "lucide-react";
 import {Toaster,toast} from "sonner";
 import {SessionReader} from "@/components/sessions/reader/SessionReader";
 import {SessionItem} from "@/components/sessions/SessionItem";
 import {Button} from "@/components/ui/button";
+import {RecordSelectionPanel} from "./record-selection";
+import type {SessionTurn} from "@/components/sessions/reader/turns";
 import type {SessionMessage,SessionMeta,SessionBlock} from "@/types";
 import zh from "@/i18n/locales/zh.json";
 import "./index.css";
@@ -20,6 +22,7 @@ type Entry={key:string;harness:Harness;id:string;title:string;cwd:string;updated
 type Project={key:string;harness:Harness;title:string;roots:string[]};
 type RecordRow={key:string;kind:string;text:string;time:string;source:string;turn:string;raw?:unknown};
 type Line={id:string;thread:string;title:string;relation:string;path:string;missing?:boolean;fork?:string;base?:{end_ordinal_exclusive?:number}};
+type UpdateInfo={current:string;latest:string;available:boolean;url:string;notes:string};
 type Transcript={rows:RecordRow[];total:number;item:Entry;lineage:Line[];versions:Line[];version:string;issues:string[]};
 const meta=(i:Entry):SessionMeta=>({providerId:i.harness,sessionId:i.id,title:i.title,projectDir:i.cwd,sourcePath:i.source,lastActiveAt:Date.parse(i.updated)||undefined});
 async function api(path:string,args:Record<string,string>={},body?:unknown){
@@ -98,6 +101,12 @@ function Workbench(){
   const [working,setWorking]=useState(false);
   const [attempt,setAttempt]=useState(0);
   const [streamAttempt,setStreamAttempt]=useState(0);
+  const [outlinePicking,setOutlinePicking]=useState(false);
+  const [checkedRows,setCheckedRows]=useState(new Set<string>());
+  const [removed,setRemoved]=useState<RecordRow[]|null>(null);
+  const [removedLoading,setRemovedLoading]=useState(false);
+  const [update,setUpdate]=useState<UpdateInfo|null>(null);
+  const [checkingUpdate,setCheckingUpdate]=useState(false);
   const projectMap=useMemo(()=>new Map(projects.map(p=>[p.key,p])),[projects]);
   const candidates=useMemo(()=>{
     const needle=query.trim().toLocaleLowerCase();
@@ -116,6 +125,7 @@ function Workbench(){
     : [],[items,selectedItem]);
   const activeProject=projectMap.get(projectFilter);
   const messages=useMemo(()=>data?.rows.map(format)||[],[data]);
+  const failures=useMemo(()=>data?.rows.filter(row=>row.kind==="error")||[],[data]);
   useEffect(()=>{
     api("/api/catalog",attempt?{refresh:"1"}:{}).then(res=>{
       setItems(res.items);
@@ -142,7 +152,73 @@ function Workbench(){
     load().catch(e=>{if(!cancelled){setErr(e.message);notify(e);}}).finally(()=>{if(!cancelled)setProgress(false);});
     return()=>{cancelled=true;};
   },[selected,streamAttempt]);
-  const open=(key:string,version="")=>{setSelected({key,version});setShowChain(false);};
+  const open=(key:string,version="")=>{
+    setSelected({key,version});setShowChain(false);setOutlinePicking(false);
+    setCheckedRows(new Set());setRemoved(null);
+  };
+  const checkUpdate=async()=>{
+    setCheckingUpdate(true);
+    try{
+      const info:UpdateInfo=await api("/api/update");
+      setUpdate(info);
+    }catch(e){notify(e);}
+    finally{setCheckingUpdate(false);}
+  };
+  const loadRemoved=async()=>{
+    if(!data||!selected)return;
+    setRemoved([]);setRemovedLoading(true);
+    try{
+      let offset=0;
+      let rows:RecordRow[]=[];
+      do{
+        const page:Transcript=await api("/api/reader",{key:selected.key,version:data.version,hidden:"only",offset:String(offset)});
+        rows=rows.concat(page.rows);
+        offset+=page.rows.length;
+        if(!page.rows.length||offset>=page.total)break;
+      }while(true);
+      setRemoved(rows);
+    }catch(e){setRemoved(null);notify(e);}
+    finally{setRemovedLoading(false);}
+  };
+  const bulk=async(targets:string[],restore=false)=>{
+    if(!data||!selected||!targets.length)return false;
+    try{
+      const result=await api("/api/action",{key:selected.key,version:data.version},
+        {action:restore?"bulk-unhide":"bulk-hide",targets});
+      if(restore){const done=new Set(targets);setRemoved(rows=>rows?.filter(row=>!done.has(row.key))||[]);}
+      setStreamAttempt(n=>n+1);
+      toast.success(restore?`已恢复 ${result.count} 条记录`:`已从工作台删除 ${result.count} 条记录，可在「已删除」恢复`);
+      return true;
+    }catch(e){notify(e);return false;}
+  };
+  const setTurn=(turn:SessionTurn,checked:boolean)=>{
+    const inside=data?.rows.slice(turn.firstMessageIndex,turn.lastMessageIndex+1)||[];
+    setCheckedRows(previous=>{
+      const next=new Set(previous);
+      inside.forEach(row=>{if(checked)next.add(row.key);else next.delete(row.key);});
+      return next;
+    });
+  };
+  const outlineCheckbox=(turn:SessionTurn)=>{
+    if(!outlinePicking)return null;
+    const inside=data?.rows.slice(turn.firstMessageIndex,turn.lastMessageIndex+1)||[];
+    return <label className="workbench-outline-selection">
+      <input type="checkbox" aria-label={`选择第 ${turn.index+1} 轮`}
+        checked={inside.length>0&&inside.every(row=>checkedRows.has(row.key))}
+        onChange={e=>setTurn(turn,e.target.checked)}/>
+      <span>第 {turn.index+1} 轮</span>
+    </label>;
+  };
+  const outlineActions=<div className="workbench-outline-actions">
+    <Button variant="ghost" size="sm" aria-pressed={outlinePicking} onClick={()=>{
+      if(outlinePicking)setCheckedRows(new Set());
+      setOutlinePicking(!outlinePicking);
+    }}>{outlinePicking?"取消多选":"多选轮次"}</Button>
+    {outlinePicking&&<Button variant="outline" size="sm" disabled={!checkedRows.size} onClick={async()=>{
+      if(confirm(`从工作台删除选中轮次的 ${checkedRows.size} 条记录？可在「已删除」恢复。`)
+          && await bulk([...checkedRows]))setCheckedRows(new Set());
+    }}>删除所选 · {checkedRows.size}</Button>}
+  </div>;
   const actions=async(action:string,target:string,replacement?:string)=>{
     if(!selected||!data)return;
     setWorking(true);
@@ -182,7 +258,10 @@ function Workbench(){
   return <div className="workbench">
     <Toaster position="bottom-right" richColors/>
     {!selectedItem||!selected? <main className="workbench-list">
-      <header><div><h1>会话管理</h1><p>浏览 Codex 和 Antigravity 的本地会话。</p></div><Button variant="outline" onClick={()=>setAttempt(x=>x+1)}><RefreshCw size={15}/> 刷新</Button></header>
+      <header><div><h1>会话管理</h1><p>浏览 Codex 和 Antigravity 的本地会话。</p></div><div className="workbench-header-actions">
+        <Button variant="outline" disabled={checkingUpdate} onClick={()=>void checkUpdate()}><Download size={15}/>{checkingUpdate?"检查中…":"检查更新"}</Button>
+        <Button variant="outline" onClick={()=>setAttempt(x=>x+1)}><RefreshCw size={15}/> 刷新</Button>
+      </div></header>
       <div className="workbench-filters"><label><Search size={16}/><input placeholder="搜索会话标题、ID 或工作区" value={query} onChange={e=>setQuery(e.target.value)}/></label>
         <select aria-label="会话来源" value={provider} onChange={e=>{
           const next=e.target.value;
@@ -222,6 +301,7 @@ function Workbench(){
           if(provider&&provider!==selectedItem.harness)setProvider("");
           setSelected(null);
         }}><Folder size={14}/>{membershipLabel(selectedItem,selectedProject)}</button>
+        <Button variant="ghost" size="sm" disabled={!data} onClick={()=>void loadRemoved()}>已删除</Button>
         <Button variant="ghost" size="sm" onClick={()=>setShowChain(v=>!v)}><GitFork size={15}/> 历史链</Button>
         {children.length>0&&<Button variant="ghost" size="sm" onClick={()=>setShowChain(true)}>子代理 {children.length}</Button>}
         {(data?.issues||[]).map(t=><span key={t}>{t}</span>)}
@@ -233,7 +313,10 @@ function Workbench(){
         }} listQuery="" launchTerminal={null} hasPrev={navIndex>0} hasNext={navIndex>=0&&navIndex<shown.length-1}
           onPrev={()=>open(shown[navIndex-1].key)} onNext={()=>open(shown[navIndex+1].key)} onBack={()=>setSelected(null)}
           onLaunch={()=>{}} onCopy={copy} onOpenTerminalSettings={()=>{}} onReload={()=>setStreamAttempt(v=>v+1)}
-          onDelete={()=>toast.info("会话删除在原应用中执行。")} onWorkbenchRow={rowAction}/>
+          onDelete={()=>toast.info("会话删除在原应用中执行。")} onWorkbenchRow={rowAction}
+          errorCount={failures.length} errorsView={<RecordSelectionPanel rows={failures} loading={progress}
+            onInspect={row=>void edit(row as RecordRow)} onApply={keys=>bulk(keys)}/>}
+          onWorkbenchOutline={outlineCheckbox} workbenchOutlineActions={outlineActions}/>
         {showChain&&<aside className="workbench-chain">
           {children.length>0&&<details open className="workbench-subagent-list">
             <summary>子代理 · {children.length}</summary>
@@ -254,13 +337,25 @@ function Workbench(){
       </div>
     </div>}
     {editor&&<div className="workbench-modal" role="dialog" aria-modal="true" aria-label="编辑消息"><div>
-      <header><h2>编辑消息</h2><button onClick={()=>setEditor(null)} aria-label="关闭">×</button></header>
-      <textarea value={text} onChange={e=>setText(e.target.value)} aria-label="消息正文"/>
+      <header><h2>{editor.kind==="user"||editor.kind==="assistant"?"编辑消息":"记录详情"}</h2><button onClick={()=>setEditor(null)} aria-label="关闭">×</button></header>
+      <textarea value={text} readOnly={editor.kind!=="user"&&editor.kind!=="assistant"}
+        onChange={e=>setText(e.target.value)} aria-label="消息正文"/>
       {editor.raw!=null&&<details><summary>原始记录</summary><pre>{JSON.stringify(editor.raw,null,2)}</pre></details>}
-      <footer><Button variant="outline" disabled={working} onClick={()=>actions("edit",editor.key,text)}>只在工作台保存</Button>
+      <footer>{(editor.kind==="user"||editor.kind==="assistant")&&<Button variant="outline" disabled={working} onClick={()=>actions("edit",editor.key,text)}>只在工作台保存</Button>}
       <Button variant="outline" disabled={working} onClick={()=>actions("hide",editor.key)}>从工作台删去</Button>
       <Button variant="outline" disabled={working} onClick={()=>actions("restore",editor.key)}>恢复工作台改动</Button>
-      <Button disabled={working} onClick={()=>confirm("请先正常退出原应用。确定同步本文到原会话数据库和日志？")&&actions("native-edit",editor.key,text)}>写回原会话</Button></footer>
+      {(editor.kind==="user"||editor.kind==="assistant")&&<Button disabled={working} onClick={()=>confirm("请先正常退出原应用。确定同步本文到原会话数据库和日志？")&&actions("native-edit",editor.key,text)}>写回原会话</Button>}</footer>
+    </div></div>}
+    {removed&&<div className="workbench-modal" role="dialog" aria-modal="true" aria-label="已删除记录"><div className="workbench-removed">
+      <header><h2>已删除记录</h2><button onClick={()=>setRemoved(null)} aria-label="关闭">×</button></header>
+      <RecordSelectionPanel rows={removed} restore loading={removedLoading} onApply={keys=>bulk(keys,true)}/>
+    </div></div>}
+    {update&&<div className="workbench-modal" role="dialog" aria-modal="true" aria-label="检查更新"><div>
+      <header><h2>检查更新</h2><button onClick={()=>setUpdate(null)} aria-label="关闭">×</button></header>
+      <p>当前版本 {update.current}{update.latest?` · GitHub 最新版本 ${update.latest}`:""}</p>
+      {update.available?<><pre>{update.notes||"新版已发布。"}</pre>
+        <Button onClick={()=>api("/api/update/open",{},{}).then(()=>toast.success("已在默认浏览器打开下载")).catch(notify)}>在浏览器下载</Button></>:
+        <p>{update.latest?"当前已是最新版本。":"GitHub 暂无已发布版本。"}</p>}
     </div></div>}
   </div>;
 }

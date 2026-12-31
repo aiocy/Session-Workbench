@@ -22,6 +22,7 @@ import webbrowser
 import adapters
 import agy_write
 import message_sync
+import updates
 
 ROOT = Path(__file__).resolve().parent
 TOKEN = secrets.token_urlsafe(32)
@@ -122,6 +123,26 @@ def update_draft(scope, target, action, data):
             db.execute("delete from cutoffs where scope=?",(scope,))
         else:
             raise ValueError("未知操作")
+
+
+def bulk_visibility(scope, target_keys, rows, hide):
+    if not isinstance(target_keys,list) or not target_keys or len(target_keys)>30000:
+        raise ValueError("请选择要处理的记录，单次最多 30,000 条")
+    if any(not isinstance(key,str) for key in target_keys):
+        raise ValueError("批量操作含无效的记录 ID")
+    selected=set(target_keys)
+    if not selected.issubset({row["key"] for row in rows}):
+        raise ValueError("部分记录已变化，请刷新后重选")
+    with drafts() as db:
+        if hide:
+            db.executemany("""insert into edits(scope,row_key,hidden) values(?,?,1)
+                           on conflict(scope,row_key) do update set hidden=1""",
+                           ((scope,key) for key in selected))
+        else:
+            db.executemany("update edits set hidden=0 where scope=? and row_key=?",
+                           ((scope,key) for key in selected))
+            db.execute("delete from edits where scope=? and hidden=0 and value is null",(scope,))
+    return len(selected)
 
 
 def native_codex(item, row, action):
@@ -239,6 +260,17 @@ class Handler(BaseHTTPRequestHandler):
                 current=catalog(param("refresh")=="1")
                 self.send(dict(items=list(current.entries.values()),projects=list(current.projects.values()),issues=current.issues))
                 return
+            if url.path=="/api/update" and not post:
+                self.send(updates.check())
+                return
+            if url.path=="/api/update/open" and post:
+                release=updates.check()
+                if not release["available"] or not release["url"]:
+                    raise ValueError("没有可下载的新版")
+                if not webbrowser.open(release["url"]):
+                    raise ValueError("无法打开默认浏览器")
+                self.send({"ok":True})
+                return
             item,version,(rows,issues,lineage)=get_view(param("key"),param("version"))
             scope=item["key"]+"@"+version
             if url.path=="/api/action" and post:
@@ -248,6 +280,10 @@ class Handler(BaseHTTPRequestHandler):
                 obj=adapters.safe_json(self.rfile.read(size))
                 target=obj.get("target","")
                 action=obj.get("action")
+                if action in ("bulk-hide","bulk-unhide"):
+                    count=bulk_visibility(scope,obj.get("targets"),rows,action=="bulk-hide")
+                    self.send({"ok":True,"count":count})
+                    return
                 row=next((r for r in rows if r["key"]==target),None)
                 if action!="uncut" and not row:
                     raise ValueError("该条目已不存在，请刷新")
@@ -286,7 +322,10 @@ class Handler(BaseHTTPRequestHandler):
                 update_draft(scope,target,action,obj)
                 self.send({"ok":True})
                 return
-            visible,cut=draft_rows(scope,rows,param("hidden")=="1")
+            hidden=param("hidden")
+            visible,cut=draft_rows(scope,rows,hidden in ("1","only"))
+            if hidden=="only":
+                visible=[r for r in visible if r.get("hidden") and not r.get("past_cut")]
             if url.path=="/api/reader" and not post:
                 offset=max(0,int(param("offset","0")))
                 slim=[]

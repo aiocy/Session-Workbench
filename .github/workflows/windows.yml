@@ -2,6 +2,7 @@ name: Windows Tauri
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   workflow_dispatch:
 concurrency:
   group: windows-tauri-${{ github.ref }}
@@ -31,6 +32,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+      - name: Verify release tag matches the application version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ($env:GITHUB_REF_NAME -ne "v$version") { throw 'Release tag does not match application version' }
       - name: Build CC Switch reader
         working-directory: reader
         run: |
@@ -40,7 +47,7 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install "pyinstaller==6.16.0" "zstandard==0.24.0"
-          python -m PyInstaller --noconfirm --onefile --name session-workbench-engine --add-data "reader/dist;reader/dist" server.py
+          python -m PyInstaller --noconfirm --onefile --name session-workbench-engine --add-data "reader/dist;reader/dist" --add-data "src-tauri/tauri.conf.json;src-tauri" server.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force -Path src-tauri/binaries | Out-Null
           Copy-Item dist/session-workbench-engine.exe src-tauri/binaries/session-workbench-engine-x86_64-pc-windows-msvc.exe
@@ -62,6 +69,9 @@ jobs:
             if ($index.Content -notmatch '/assets/index-') { throw 'Bundled CC Switch reader was not served' }
             $catalog = Invoke-RestMethod -Uri ($parts[0] + 'api/catalog') -Headers @{'X-Workbench-Token'=$parts[1]}
             if ($null -eq $catalog.items) { throw 'Bundled session engine did not return a catalog' }
+            $update = Invoke-RestMethod -Uri ($parts[0] + 'api/update') -Headers @{'X-Workbench-Token'=$parts[1]}
+            $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+            if ($update.current -ne $version) { throw 'Bundled update checker has the wrong version' }
           } finally {
             if (!$engine.HasExited) { Stop-Process -Id $engine.Id }
           }
@@ -75,3 +85,27 @@ jobs:
           name: Session-Workbench-Windows-x64
           path: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
           if-no-files-found: error
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Session-Workbench-Windows-x64
+          path: installer
+      - name: Publish Windows installer to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          shopt -s nullglob
+          installers=(installer/*-setup.exe)
+          if (( ${#installers[@]} != 1 )); then
+            echo "Expected one Windows installer"
+            exit 1
+          fi
+          gh release create "$GITHUB_REF_NAME" "${installers[0]}" --verify-tag --title "Session Workbench $GITHUB_REF_NAME" --generate-notes

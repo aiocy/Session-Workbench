@@ -851,7 +851,7 @@ export const FAILURE_PREVIEW_LINES = 6;
 /** 步骤展开时的输出预览行数（规则 6） */
 export const STEP_PREVIEW_LINES = 12;
 
-export type ReaderFilter = "all" | "conversation" | "changes";
+export type ReaderFilter = "all" | "conversation" | "changes" | "errors";
 
 export type ReaderRow =
   | {
@@ -1095,6 +1095,7 @@ const timelineRows = (
 const turnRows = (turn: SessionTurn, options: FlattenOptions): ReaderRow[] => {
   const filter = options.filter ?? "all";
   const rows: ReaderRow[] = [];
+  if (filter === "errors") return rows;
   if (filter === "conversation") {
     if (turn.question) rows.push(questionRow(turn, turn.question, options));
     turn.chapters.forEach((chapter) => rows.push(chapterRow(turn, chapter)));

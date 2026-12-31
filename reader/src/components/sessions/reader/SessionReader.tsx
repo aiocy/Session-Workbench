@@ -159,6 +159,10 @@ export interface SessionReaderProps {
   onReload: () => void;
   onDelete: () => void;
   onWorkbenchRow?: (messageIndex: number) => ReactNode;
+  errorsView?: ReactNode;
+  errorCount?: number;
+  onWorkbenchOutline?: (turn: SessionTurn) => ReactNode;
+  workbenchOutlineActions?: ReactNode;
 }
 
 /**
@@ -183,6 +187,10 @@ export function SessionReader({
   onReload,
   onDelete,
   onWorkbenchRow,
+  errorsView,
+  errorCount,
+  onWorkbenchOutline,
+  workbenchOutlineActions,
 }: SessionReaderProps) {
   const { t } = useTranslation();
   const rt = useReaderT();
@@ -731,6 +739,8 @@ export function SessionReader({
         })}
       </div>
     );
+  } else if (filter === "errors" && errorsView) {
+    body = errorsView;
   } else if (rows.length === 0) {
     body = (
       <div className="flex flex-1 items-center justify-center px-6 text-body text-fg-2">
@@ -826,6 +836,7 @@ export function SessionReader({
           progress={progress}
           noResumeReason={noResumeReason}
           filter={filter}
+          errorCount={errorCount}
           onFilterChange={setFilter}
           expandAll={expandAll}
           onExpandAllChange={handleExpandAll}
@@ -869,13 +880,15 @@ export function SessionReader({
               </Button>
             )}
           </div>
-          {outlineOpen && !failed && turns.length > 0 && (
+          {outlineOpen && filter !== "errors" && !failed && turns.length > 0 && (
             <SessionOutline
               turns={turns}
               activeTurn={activeTurn}
               onJumpQuestion={jumpToQuestion}
               onJumpReply={jumpToReply}
               onJumpChapter={jumpToChapter}
+              onWorkbenchOutline={onWorkbenchOutline}
+              workbenchActions={workbenchOutlineActions}
             />
           )}
         </div>

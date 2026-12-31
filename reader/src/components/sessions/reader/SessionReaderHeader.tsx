@@ -480,6 +480,7 @@ export interface SessionReaderToolbarProps {
   progress: { loaded: number; total: number | null } | null;
   noResumeReason: string | null;
   filter: ReaderFilter;
+  errorCount?: number;
   onFilterChange: (filter: ReaderFilter) => void;
   expandAll: boolean;
   onExpandAllChange: (value: boolean) => void;
@@ -547,6 +548,7 @@ export const SessionReaderToolbar = memo(function SessionReaderToolbar({
   progress,
   noResumeReason,
   filter,
+  errorCount,
   onFilterChange,
   expandAll,
   onExpandAllChange,
@@ -614,6 +616,7 @@ export const SessionReaderToolbar = memo(function SessionReaderToolbar({
                 { value: "all", label: rt("filterAll") },
                 { value: "conversation", label: rt("filterChat") },
                 { value: "changes", label: rt("filterChanges") },
+                ...(errorCount === undefined ? [] : [{ value: "errors" as const, label: `报错 ${errorCount}` }]),
               ]}
               className="mx-1"
             />

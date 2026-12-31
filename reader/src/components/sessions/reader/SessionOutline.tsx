@@ -39,6 +39,8 @@ export interface SessionOutlineProps {
   onJumpQuestion: (turn: SessionTurn) => void;
   onJumpReply: (turn: SessionTurn) => void;
   onJumpChapter: (turn: SessionTurn, chapter: TurnChapter) => void;
+  onWorkbenchOutline?: (turn: SessionTurn) => React.ReactNode;
+  workbenchActions?: React.ReactNode;
 }
 
 /**
@@ -52,6 +54,8 @@ export const SessionOutline = memo(function SessionOutline({
   onJumpQuestion,
   onJumpReply,
   onJumpChapter,
+  onWorkbenchOutline,
+  workbenchActions,
 }: SessionOutlineProps) {
   const { t } = useTranslation();
   const rt = useReaderT();
@@ -138,6 +142,7 @@ export const SessionOutline = memo(function SessionOutline({
           </button>
         )}
       </div>
+      {workbenchActions}
       <ol
         ref={listRef}
         className="m-0 min-h-0 flex-1 list-none overflow-y-auto scroll-stable overscroll-contain px-2 pb-4"
@@ -160,6 +165,7 @@ export const SessionOutline = memo(function SessionOutline({
                 />
               )}
 
+              {onWorkbenchOutline?.(entry.turn)}
               {entry.turn.chapters.map((chapter) => (
                 <button
                   key={chapter.id}
