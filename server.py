@@ -237,7 +237,7 @@ class Handler(BaseHTTPRequestHandler):
                 return q.get(name,[default])[0]
             if url.path=="/api/catalog":
                 current=catalog(param("refresh")=="1")
-                self.send(dict(items=list(current.entries.values()),issues=current.issues))
+                self.send(dict(items=list(current.entries.values()),projects=list(current.projects.values()),issues=current.issues))
                 return
             item,version,(rows,issues,lineage)=get_view(param("key"),param("version"))
             scope=item["key"]+"@"+version

@@ -3,6 +3,8 @@ import collections
 from contextlib import closing, contextmanager
 import datetime as dt
 import json
+import ntpath
+import posixpath
 import os
 from pathlib import Path
 import re
@@ -47,17 +49,69 @@ def now_text(seconds):
     return dt.datetime.fromtimestamp(seconds, dt.timezone.utc).isoformat() if seconds else ""
 
 
-def workspace(raw):
+def display_path(path):
+    if path.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + path[8:]
+    return path.removeprefix("\\\\?\\")
+
+
+def folder_path(value):
     from urllib.parse import unquote, urlparse
+
+    address = urlparse(value)
+    if address.scheme.lower() != "file":
+        return display_path(value)
+    path = unquote(address.path)
+    if address.netloc and address.netloc.lower() != "localhost":
+        return "//" + address.netloc + path
+    if re.match(r"/[A-Za-z]:", path):
+        return path[1:]
+    return path
+
+
+def workspace_paths(raw):
     try:
-        paths = []
-        for u in json.loads(raw or "[]"):
-            s = urlparse(u)
-            value = unquote(s.path)
-            paths.append(value[1:] if re.match(r"/[A-Za-z]:", value) else value)
-        return " · ".join(paths)
+        paths = json.loads(raw or "[]")
     except (ValueError, TypeError):
-        return raw or ""
+        return []
+    return [folder_path(value) for value in paths if isinstance(value,str)] if isinstance(paths,list) else []
+
+
+def path_key(path):
+    path = display_path(path)
+    if re.match(r"^[A-Za-z]:",path) or path.startswith(("\\\\","//")):
+        return ntpath.normcase(ntpath.normpath(path)).replace("\\","/").rstrip("/")
+    return posixpath.normpath(path).rstrip("/") or "/"
+
+
+def enclosing_root(path, roots):
+    if not path:
+        return 0
+    target=path_key(path)
+    keys=[path_key(root) for root in roots if root]
+    return max((len(root) for root in keys if target==root or target.startswith(root.rstrip("/")+"/")), default=0)
+
+
+def directory_name(path):
+    return posixpath.basename(path.replace("\\","/").rstrip("/"))
+
+
+def codex_names():
+    file=CODEX/"session_index.jsonl"
+    indexed={}
+    try:
+        for _,row in records(file):
+            sid=row.get("id")
+            title=row.get("thread_name")
+            if not isinstance(sid,str) or not isinstance(title,str) or not title.strip():
+                continue
+            stamp=row.get("updated_at")
+            stamp=stamp if isinstance(stamp,str) else ""
+            if sid not in indexed or indexed[sid][0]<=stamp:
+                indexed[sid]=(stamp,title.strip())
+    except OSError:
+        pass
+    return {sid:row[1] for sid,row in indexed.items()}
 
 
 def strip_prompt(content):
@@ -196,6 +250,7 @@ class Catalog:
     def __init__(self):
         self.entries, self.physical, self.by_thread = {}, {}, collections.defaultdict(list)
         self.issues = []
+        self.projects = {}
         for load in (self.codex, self.agy):
             try:
                 load()
@@ -235,40 +290,99 @@ class Catalog:
         state = next(iter(sorted(CODEX.glob("state_*.sqlite"),
                                  key=lambda p: int(p.stem.split("_")[-1]), reverse=True)), None)
         rows = list(db_rows(state, "select * from threads")) if state else []
+        names=codex_names()
+        if state and state.is_file():
+            with closing(read_db(state)) as db:
+                tables={r[0] for r in db.execute("select name from sqlite_schema where type='table'")}
+                if {"projects","project_roots"} <= tables:
+                    for row in db.execute("select id,name from projects order by position"):
+                        roots=[display_path(v[0]) for v in db.execute(
+                            "select path from project_roots where project_id=? order by position",(row["id"],))]
+                        key="codex:"+row["id"]
+                        self.projects[key]=dict(key=key,harness="codex",title=row["name"] or row["id"],roots=roots)
+        known=[p for p in self.projects.values() if p["harness"]=="codex"]
         for tid, versions in self.by_thread.items():
             current = max(versions, key=lambda x: x["at"])
+            cwd=display_path(current["cwd"])
+            project=max(known,key=lambda p:enclosing_root(cwd,p["roots"]),default=None)
+            project=project if project and enclosing_root(cwd,project["roots"]) else None
             self.entries["codex:" + tid] = dict(key="codex:" + tid, harness="codex", id=tid,
-                title=Path(current["cwd"]).name or tid, updated=current["at"], cwd=current["cwd"],
+                title=names.get(tid) or directory_name(cwd) or tid, updated=current["at"], cwd=cwd,
+                project=project["key"] if project else "", membership="path" if project else "outside",
                 version=current["id"], source=current["path"], archived=current["archived"])
         for row in rows:
             key = "codex:" + row["id"]
             registered = str(row["rollout_path"]).removeprefix("\\\\?\\")
             match = UUID.findall(Path(registered).stem)
             entry = self.entries.get(key, {})
-            self.entries[key] = dict(key=key, harness="codex", id=row["id"],
-                title=row["title"] or row["id"], updated=now_text(row["updated_at"]), cwd=row["cwd"],
+            values=dict(row)
+            cwd=display_path(row["cwd"])
+            explicit=values.get("project_id")
+            project=entry.get("project","")
+            if explicit:
+                project="codex:"+explicit
+                self.projects.setdefault(project,dict(key=project,harness="codex",
+                    title=directory_name(cwd) or explicit,roots=[cwd] if cwd else []))
+            elif cwd!=entry.get("cwd"):
+                inferred=max(known,key=lambda p:enclosing_root(cwd,p["roots"]),default=None)
+                project=inferred["key"] if inferred and enclosing_root(cwd,inferred["roots"]) else ""
+            membership="explicit" if explicit else ("path" if project else "outside")
+            self.entries[key] = dict(key=key, harness="codex", id=row["id"], title=(
+                (values.get("name") or "").strip() or names.get(row["id"]) or (row["title"] or "").strip() or row["id"]),
+                updated=now_text(row["updated_at"]), cwd=cwd, project=project,membership=membership,
                 version=match[-1] if match and match[-1] in self.physical else entry.get("version", ""),
                 source=registered, archived=bool(row["archived"]),
-                mode=dict(row).get("history_mode", ""))
+                mode=values.get("history_mode", ""))
 
     def agy(self):
         db = AGY / "conversation_summaries.db"
-        query = "select conversation_id,title,last_modified_time,workspace_uris,parent_conversation_id,raw_summary from conversation_summaries"
+        if db.is_file():
+            with closing(read_db(db)) as connection:
+                columns={r[1] for r in connection.execute("pragma table_info(conversation_summaries)")}
+        else:
+            columns=set()
+        project_field="project_id" if "project_id" in columns else "''"
+        query = f"select conversation_id,title,last_modified_time,workspace_uris,parent_conversation_id,raw_summary,{project_field} from conversation_summaries"
+        for file in (AGY.parent/"config/projects").glob("*.json"):
+            try:
+                value=safe_json(file.read_bytes())
+            except OSError:
+                continue
+            pid=value.get("id") or file.stem
+            title=value.get("name")
+            if not isinstance(pid,str) or not isinstance(title,str) or not title.strip():
+                continue
+            resources=value.get("projectResources") or {}
+            roots=[folder_path(r["folderUri"]) for r in resources.get("resources",[])
+                   if isinstance(r,dict) and isinstance(r.get("folderUri"),str)] if isinstance(resources,dict) else []
+            key="agy:"+pid
+            self.projects[key]=dict(key=key,harness="agy",title=title.strip(),roots=roots)
         for row in db_rows(db, query):
-            sid, title, stamp, paths, parent, raw = row
+            sid, title, stamp, paths, parent, raw, pid = row
             fork = next(iter(UUID.findall(proto_fields(raw).get(24,b"").decode("utf-8","replace"))),"")
             if not UUID.fullmatch(sid):
                 continue
             key = "agy:" + sid
             path = AGY / "conversations" / (sid + ".db")
-            self.entries[key] = dict(key=key, harness="agy", id=sid, title=title or sid,
-                cwd=workspace(paths), updated=stamp, source=str(path), parent=parent or "", fork=fork, archived=False)
+            roots=workspace_paths(paths)
+            project="agy:"+pid if pid and pid!="outside-of-project" else ""
+            if project:
+                meta=self.projects.setdefault(project,dict(key=project,harness="agy",
+                    title=directory_name(roots[0]) if roots else pid,roots=[]))
+                known_roots={path_key(path) for path in meta["roots"]}
+                for workspace in roots:
+                    if path_key(workspace) not in known_roots:
+                        meta["roots"].append(workspace)
+                        known_roots.add(path_key(workspace))
+            self.entries[key] = dict(key=key, harness="agy", id=sid, title=title or sid, project=project,
+                membership="explicit" if project else "outside", cwd=" · ".join(roots), updated=stamp,
+                source=str(path), parent=parent or "", fork=fork, archived=False)
         for path in (AGY / "brain").glob("*/.system_generated/logs/transcript*.jsonl"):
             sid = path.parents[2].name
             if UUID.fullmatch(sid):
                 key = "agy:" + sid
                 self.entries.setdefault(key, dict(key=key, harness="agy", id=sid, title=sid,
-                    cwd="", updated=now_text(path.stat().st_mtime), source=str(path), parent="", archived=False))
+                    cwd="", updated=now_text(path.stat().st_mtime), source=str(path), parent="", project="", membership="outside", archived=False))
 
     def version(self, version):
         entry=self.physical.get(version)

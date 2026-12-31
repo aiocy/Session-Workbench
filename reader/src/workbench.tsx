@@ -2,7 +2,7 @@ import {useEffect,useMemo,useRef,useState} from "react";
 import {createRoot} from "react-dom/client";
 import i18n from "i18next";
 import {initReactI18next} from "react-i18next";
-import {GitFork,RefreshCw,Search} from "lucide-react";
+import {ChevronRight,Folder,GitFork,Layers,RefreshCw,Search} from "lucide-react";
 import {Toaster,toast} from "sonner";
 import {SessionReader} from "@/components/sessions/reader/SessionReader";
 import {SessionItem} from "@/components/sessions/SessionItem";
@@ -14,7 +14,10 @@ import "./workbench.css";
 
 const token=location.hash.slice(1);
 const labels={codex:"Codex",agy:"Antigravity"};
-type Entry={key:string;harness:"codex"|"agy";id:string;title:string;cwd:string;updated:string;source:string;version?:string;mode?:string};
+type Harness=keyof typeof labels;
+type Entry={key:string;harness:Harness;id:string;title:string;cwd:string;updated:string;source:string;version?:string;mode?:string;
+  project:string;membership:"explicit"|"path"|"outside"};
+type Project={key:string;harness:Harness;title:string;roots:string[]};
 type RecordRow={key:string;kind:string;text:string;time:string;source:string;turn:string;raw?:unknown};
 type Line={id:string;thread:string;title:string;relation:string;path:string;missing?:boolean;fork?:string;base?:{end_ordinal_exclusive?:number}};
 type Transcript={rows:RecordRow[];total:number;item:Entry;lineage:Line[];versions:Line[];version:string;issues:string[]};
@@ -40,11 +43,48 @@ function format(row:RecordRow):SessionMessage{
   return {id:row.key,role,blocks,ts:Date.parse(row.time)||undefined};
 }
 const notify=(err:unknown)=>toast.error(err instanceof Error?err.message:String(err));
+function ProjectTree({projects,items,filter,provider,onSelect}:{
+  projects:Project[];items:Entry[];filter:string;provider:string;onSelect:(key:string)=>void;
+}){
+  const counts=useMemo(()=>{
+    const result=new Map<string,number>();
+    for(const item of items){
+      const key=item.project||item.harness+":outside";
+      result.set(key,(result.get(key)||0)+1);
+    }
+    return result;
+  },[items]);
+  const row=(key:string,title:string,count:number,icon:React.ReactNode,tooltip?:string)=>
+    <button key={key} type="button" className="project-tree-row" aria-pressed={filter===key}
+      title={tooltip||title} onClick={()=>onSelect(key)}>
+      {icon}<span>{title}</span><small>{count}</small>
+    </button>;
+  return <nav className="project-tree" aria-label="项目树">
+    <h2>项目</h2>
+    {row("","全部会话",items.length,<Layers size={15}/>)}
+    {(["codex","agy"] as const).filter(h=>!provider||provider===h).map(h=>
+      <details key={h} open className="project-tree-branch">
+        <summary><ChevronRight size={14}/><span>{labels[h]}</span></summary>
+        <div className="project-tree-children">
+          {projects.filter(p=>p.harness===h).map(p=>row(p.key,p.title,counts.get(p.key)||0,
+            <Folder size={15}/>,[p.title,...p.roots].join("\n")))}
+          {row(h+":outside","项目外",counts.get(h+":outside")||0,<Folder size={15}/>)}
+        </div>
+      </details>)}
+  </nav>;
+}
+function membershipLabel(item:Entry,project?:Project){
+  if(item.membership==="explicit"&&project)return `所属项目 · ${project.title}`;
+  if(item.membership==="path"&&project)return `目录匹配 · ${project.title}`;
+  return "项目外";
+}
 async function copy(value:string,message="已复制"){
   try{await navigator.clipboard.writeText(value);toast.success(message);}catch(e){notify(e);}
 }
 function Workbench(){
   const [items,setItems]=useState<Entry[]>([]);
+  const [projects,setProjects]=useState<Project[]>([]);
+  const [projectFilter,setProjectFilter]=useState("");
   const [selected,setSelected]=useState<{key:string;version:string}|null>(null);
   const [data,setData]=useState<Transcript|null>(null);
   const [progress,setProgress]=useState(false);
@@ -57,12 +97,24 @@ function Workbench(){
   const [working,setWorking]=useState(false);
   const [attempt,setAttempt]=useState(0);
   const [streamAttempt,setStreamAttempt]=useState(0);
-  const shown=useMemo(()=>items.filter(i=>(!provider||provider===i.harness)
-      && [i.title,i.id,i.cwd].join(" ").toLocaleLowerCase().includes(query.toLocaleLowerCase())).sort((a,b)=>Date.parse(b.updated)-Date.parse(a.updated)),[items,query,provider]);
+  const projectMap=useMemo(()=>new Map(projects.map(p=>[p.key,p])),[projects]);
+  const candidates=useMemo(()=>{
+    const needle=query.trim().toLocaleLowerCase();
+    return items.filter(i=>(!provider||provider===i.harness)
+        && [i.title,i.id,i.cwd,projectMap.get(i.project)?.title].join(" ").toLocaleLowerCase().includes(needle))
+      .sort((a,b)=>Date.parse(b.updated)-Date.parse(a.updated));
+  },[items,query,provider,projectMap]);
+  const shown=useMemo(()=>candidates.filter(i=>!projectFilter||projectFilter===(i.project||i.harness+":outside")),
+    [candidates,projectFilter]);
   const selectedItem=items.find(i=>i.key===selected?.key);
+  const selectedProject=projectMap.get(selectedItem?.project||"");
+  const activeProject=projectMap.get(projectFilter);
   const messages=useMemo(()=>data?.rows.map(format)||[],[data]);
   useEffect(()=>{
-    api("/api/catalog",attempt?{refresh:"1"}:{}).then(res=>setItems(res.items)).catch(notify);
+    api("/api/catalog",attempt?{refresh:"1"}:{}).then(res=>{
+      setItems(res.items);
+      setProjects(res.projects||[]);
+    }).catch(notify);
   },[attempt]);
   useEffect(()=>{
     if(!selected)return;
@@ -126,15 +178,39 @@ function Workbench(){
     {!selectedItem||!selected? <main className="workbench-list">
       <header><div><h1>会话管理</h1><p>浏览 Codex 和 Antigravity 的本地会话。</p></div><Button variant="outline" onClick={()=>setAttempt(x=>x+1)}><RefreshCw size={15}/> 刷新</Button></header>
       <div className="workbench-filters"><label><Search size={16}/><input placeholder="搜索会话标题、ID 或工作区" value={query} onChange={e=>setQuery(e.target.value)}/></label>
-        <select aria-label="会话来源" value={provider} onChange={e=>setProvider(e.target.value)}><option value="">全部应用</option><option value="codex">Codex</option><option value="agy">Antigravity</option></select>
+        <select aria-label="会话来源" value={provider} onChange={e=>{
+          const next=e.target.value;
+          setProvider(next);
+          if(next&&projectFilter&&!projectFilter.startsWith(next+":"))setProjectFilter("");
+        }}><option value="">全部应用</option><option value="codex">Codex</option><option value="agy">Antigravity</option></select>
       </div>
-      <div className="workbench-items">{shown.map((i,index)=><SessionItem key={i.key} session={meta(i)} showAppIcon={!provider} showDir
-        selectionMode={false} isChecked={false} searchQuery={query} launchTerminal={null} bordered={index!==0} openButtonId={"open-"+i.id}
-        onOpen={()=>open(i.key)} onToggleChecked={()=>{}} onStartSelect={()=>{}} onLaunch={()=>{}}
-        onCopyResume={()=>copy(i.id)} onCopyId={()=>copy(i.id)} onCopySource={()=>copy(i.source)}
-        onDelete={()=>toast.info("会话删除在原应用中执行。")}/>)}</div>
+      <div className="workbench-list-body">
+        <ProjectTree projects={projects} items={candidates} provider={provider} filter={projectFilter} onSelect={setProjectFilter}/>
+        <section className="workbench-results" aria-label="会话列表">
+          <div className="workbench-results-head">
+            <h2>{activeProject?.title||(projectFilter.endsWith(":outside")?"项目外":"全部会话")}</h2>
+            <span>{shown.length} 条会话</span>
+          </div>
+          {activeProject?.roots.length ? <p className="workbench-project-roots" title={activeProject.roots.join("\n")}>{activeProject.roots.join(" · ")}</p> : null}
+          <div className="workbench-items">
+            {shown.length===0&&<p className="workbench-empty">当前筛选下没有会话。</p>}
+            {shown.map((i,index)=><SessionItem key={i.key} session={meta(i)} showAppIcon={!provider} showDir
+              projectLabel={membershipLabel(i,projectMap.get(i.project))}
+              projectKind={i.membership} selectionMode={false} isChecked={false} searchQuery={query}
+              launchTerminal={null} bordered={index!==0} openButtonId={"open-"+i.id}
+              onOpen={()=>open(i.key)} onToggleChecked={()=>{}} onStartSelect={()=>{}} onLaunch={()=>{}}
+              onCopyResume={()=>copy(i.id)} onCopyId={()=>copy(i.id)} onCopySource={()=>copy(i.source)}
+              onDelete={()=>toast.info("会话删除在原应用中执行。")}/>)}
+          </div>
+        </section>
+      </div>
     </main>: <div className="workbench-reader">
       <div className="workbench-reader-toolbar">
+        <button className="workbench-reader-project" title={selectedItem.cwd||undefined} onClick={()=>{
+          setProjectFilter(selectedItem.project||selectedItem.harness+":outside");
+          if(provider&&provider!==selectedItem.harness)setProvider("");
+          setSelected(null);
+        }}><Folder size={14}/>{membershipLabel(selectedItem,selectedProject)}</button>
         <Button variant="ghost" size="sm" onClick={()=>setShowChain(v=>!v)}><GitFork size={15}/> 历史链</Button>
         {(data?.issues||[]).map(t=><span key={t}>{t}</span>)}
       </div>

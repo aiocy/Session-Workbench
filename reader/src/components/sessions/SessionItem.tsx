@@ -61,6 +61,8 @@ interface SessionItemProps {
   showAppIcon: boolean;
   /** 按时间模式在第二行先写项目目录名 */
   showDir: boolean;
+  projectLabel?: string;
+  projectKind?: "explicit" | "path" | "outside";
   selectionMode: boolean;
   isChecked: boolean;
   searchQuery?: string;
@@ -86,6 +88,8 @@ export function SessionItem({
   session,
   showAppIcon,
   showDir,
+  projectLabel,
+  projectKind,
   selectionMode,
   isChecked,
   searchQuery,
@@ -124,11 +128,13 @@ export function SessionItem({
     ? getBaseName(session.projectDir)
     : t("sessionManager.unknownDirectory", { defaultValue: "未知目录" });
   const hasMeta =
-    showDir || Boolean(snippet || lastText) || archived || blocked;
+    showDir || Boolean(projectLabel || snippet || lastText) || archived || blocked;
   const appId = isSessionAppId(session.providerId) ? session.providerId : null;
 
   const tip = [
     title,
+    projectLabel,
+    session.projectDir,
     snippet ?? lastText,
     t("sessionManager.rowTimes", {
       defaultValue: "最近活跃 {{last}} · 创建 {{created}}",
@@ -232,13 +238,18 @@ export function SessionItem({
             {showDir && (
               <>
                 <Folder className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
-                <span className="shrink-0">{dirName}</span>
+                <span className="min-w-0 truncate">{dirName}</span>
                 {(snippet || lastText) && (
                   <span aria-hidden="true" className="shrink-0">
                     ·
                   </span>
                 )}
               </>
+            )}
+            {projectLabel && (
+              <span className="session-project-label" data-project-kind={projectKind}>
+                {projectLabel}
+              </span>
             )}
             {snippet ? (
               <span className="min-w-0 truncate">
