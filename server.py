@@ -263,12 +263,20 @@ class Handler(BaseHTTPRequestHandler):
             if url.path=="/api/update" and not post:
                 self.send(updates.check())
                 return
-            if url.path=="/api/update/open" and post:
-                release=updates.check()
-                if not release["available"] or not release["url"]:
-                    raise ValueError("没有可下载的新版")
-                if not webbrowser.open(release["url"]):
-                    raise ValueError("无法打开默认浏览器")
+            if url.path=="/api/update/download":
+                if post:
+                    length=int(self.headers.get("Content-Length","0"))
+                    if not 0<length<=1024:
+                        raise ValueError("下载请求无效")
+                    latest=adapters.safe_json(self.rfile.read(length)).get("version","")
+                    if not isinstance(latest,str) or not updates.version_tuple(latest):
+                        raise ValueError("请先检查更新")
+                    self.send(updates.download.start(latest))
+                else:
+                    self.send(updates.download.status())
+                return
+            if url.path=="/api/update/show" and post:
+                updates.download.show_file()
                 self.send({"ok":True})
                 return
             item,version,(rows,issues,lineage)=get_view(param("key"),param("version"))

@@ -88,6 +88,34 @@ jobs:
         run: |
           & ./reader/node_modules/.bin/tauri.cmd build --target x86_64-pc-windows-msvc --bundles nsis
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test installer replaces an orphaned engine
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          if (!$setup) { throw 'Missing installer' }
+          $target = Join-Path $env:RUNNER_TEMP 'Session Workbench upgrade fixture'
+          $other = Join-Path $env:RUNNER_TEMP 'Other Workbench fixture'
+          New-Item -ItemType Directory -Path $target,$other | Out-Null
+          $targetEngine = Join-Path $target 'session-workbench-engine.exe'
+          $otherEngine = Join-Path $other 'session-workbench-engine.exe'
+          Copy-Item "$env:WINDIR\System32\PING.EXE" $targetEngine
+          Copy-Item "$env:WINDIR\System32\PING.EXE" $otherEngine
+          $locked = Start-Process $targetEngine -ArgumentList '-t','127.0.0.1' -WindowStyle Hidden -PassThru
+          $unrelated = Start-Process $otherEngine -ArgumentList '-t','127.0.0.1' -WindowStyle Hidden -PassThru
+          try {
+            $installer = Start-Process $setup.FullName -ArgumentList "/S /D=$target" -WindowStyle Hidden -PassThru
+            if (!$installer.WaitForExit(120000)) { $installer.Kill($true); throw 'Installer timed out' }
+            if ($installer.ExitCode -ne 0) { throw "Installer exited with $($installer.ExitCode)" }
+            if (!$locked.WaitForExit(5000)) { throw 'Orphan survived the upgrade' }
+            if ($unrelated.HasExited) { throw 'Installer terminated another installation' }
+            if ((Get-FileHash $targetEngine).Hash -ne (Get-FileHash dist/session-workbench-engine.exe).Hash) {
+              throw 'Installer did not replace the engine'
+            }
+          } finally {
+            foreach ($process in @($locked,$unrelated)) {
+              if (!$process.HasExited) { $process.Kill() }
+            }
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: Session-Workbench-Windows-x64

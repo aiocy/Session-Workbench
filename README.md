@@ -4,7 +4,7 @@ Windows 上的本地会话阅读器，支持 Codex 和 Antigravity。应用使�
 
 ## 下载
 
-稳定版本在 [GitHub Releases](https://github.com/aiocy/Session-Workbench/releases) 发布。桌面版左上方的「检查更新」会对比当前版本与最新 Release，并可按需在默认浏览器下载新版。
+稳定版本在 [GitHub Releases](https://github.com/aiocy/Session-Workbench/releases) 发布。桌面版左上方的「检查更新」会对比当前版本与最新 Release，并可在应用内下载新版、查看进度和打开安装包所在文件夹。下载完成后会校验 GitHub 提供的 SHA-256。
 
 打开 [Windows Tauri 构建](https://github.com/aiocy/Session-Workbench/actions/workflows/windows.yml)，选择最近一次成功的运行，下载 **Session-Workbench-Windows-x64**，解压并运行 `*-setup.exe`。安装包包含 WebView2 离线安装支持。
 

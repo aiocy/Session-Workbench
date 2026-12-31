@@ -22,7 +22,9 @@ type Entry={key:string;harness:Harness;id:string;title:string;cwd:string;updated
 type Project={key:string;harness:Harness;title:string;roots:string[]};
 type RecordRow={key:string;kind:string;text:string;time:string;source:string;turn:string;raw?:unknown};
 type Line={id:string;thread:string;title:string;relation:string;path:string;missing?:boolean;fork?:string;base?:{end_ordinal_exclusive?:number}};
-type UpdateInfo={current:string;latest:string;available:boolean;url:string;notes:string};
+type UpdateInfo={current:string;latest:string;available:boolean;size:number;notes:string};
+type UpdateDownload={status:"idle"|"checking"|"downloading"|"ready"|"error";version?:string;
+  received:number;total:number;path?:string;error?:string};
 type Transcript={rows:RecordRow[];total:number;item:Entry;lineage:Line[];versions:Line[];version:string;issues:string[]};
 const meta=(i:Entry):SessionMeta=>({providerId:i.harness,sessionId:i.id,title:i.title,projectDir:i.cwd,sourcePath:i.source,lastActiveAt:Date.parse(i.updated)||undefined});
 async function api(path:string,args:Record<string,string>={},body?:unknown){
@@ -107,6 +109,24 @@ function Workbench(){
   const [removedLoading,setRemovedLoading]=useState(false);
   const [update,setUpdate]=useState<UpdateInfo|null>(null);
   const [checkingUpdate,setCheckingUpdate]=useState(false);
+  const [updateDownload,setUpdateDownload]=useState<UpdateDownload|null>(null);
+  const [downloadStarting,setDownloadStarting]=useState(false);
+  const downloadStatus=updateDownload?.status;
+  useEffect(()=>{
+    if(!update||!["checking","downloading"].includes(downloadStatus||""))return;
+    let canceled=false;
+    let timer:ReturnType<typeof setTimeout>;
+    const poll=async()=>{
+      try{
+        const status:UpdateDownload=await api("/api/update/download");
+        if(canceled)return;
+        setUpdateDownload(status);
+        if(status.status==="checking"||status.status==="downloading")timer=setTimeout(poll,700);
+      }catch(e){if(!canceled){notify(e);timer=setTimeout(poll,1500);}}
+    };
+    timer=setTimeout(poll,500);
+    return()=>{canceled=true;clearTimeout(timer);};
+  },[update,downloadStatus]);
   const projectMap=useMemo(()=>new Map(projects.map(p=>[p.key,p])),[projects]);
   const candidates=useMemo(()=>{
     const needle=query.trim().toLocaleLowerCase();
@@ -159,10 +179,18 @@ function Workbench(){
   const checkUpdate=async()=>{
     setCheckingUpdate(true);
     try{
-      const info:UpdateInfo=await api("/api/update");
+      const [info,status]:[UpdateInfo,UpdateDownload]=await Promise.all([api("/api/update"),api("/api/update/download")]);
+      setUpdateDownload(status.version===info.latest?status:null);
       setUpdate(info);
     }catch(e){notify(e);}
     finally{setCheckingUpdate(false);}
+  };
+  const downloadUpdate=async()=>{
+    if(!update||downloadStarting)return;
+    setDownloadStarting(true);
+    try{setUpdateDownload(await api("/api/update/download",{},{version:update.latest}));}
+    catch(e){notify(e);}
+    finally{setDownloadStarting(false);}
   };
   const loadRemoved=async()=>{
     if(!data||!selected)return;
@@ -354,7 +382,20 @@ function Workbench(){
       <header><h2>检查更新</h2><button onClick={()=>setUpdate(null)} aria-label="关闭">×</button></header>
       <p>当前版本 {update.current}{update.latest?` · GitHub 最新版本 ${update.latest}`:""}</p>
       {update.available?<><pre>{update.notes||"新版已发布。"}</pre>
-        <Button onClick={()=>api("/api/update/open",{},{}).then(()=>toast.success("已在默认浏览器打开下载")).catch(notify)}>在浏览器下载</Button></>:
+        {!update.size?<p>此版本暂未提供可校验的 Windows 安装包。</p>:<>
+          {downloadStatus==="error"&&<p role="alert">{updateDownload?.error}</p>}
+          {downloadStatus==="ready"?<>
+            <p>下载完成，SHA-256 校验通过。</p>
+            <p className="break-all text-caption text-fg-2">{updateDownload?.path}</p>
+            <Button onClick={()=>api("/api/update/show",{},{}).catch(notify)}>打开所在文件夹</Button>
+          </>:downloadStatus==="checking"||downloadStatus==="downloading"?<>
+            <progress aria-label="安装包下载进度" className="my-2 w-full" max={updateDownload?.total||update.size} value={updateDownload?.received||0}/>
+            <p role="status">{downloadStatus==="checking"?"准备下载…":
+              `${((updateDownload?.received||0)/1048576).toFixed(1)} / ${(update.size/1048576).toFixed(1)} MiB`}</p>
+          </>:<Button disabled={downloadStarting} onClick={()=>void downloadUpdate()}>
+            {downloadStatus==="error"?"重新下载":`下载安装包 · ${(update.size/1048576).toFixed(1)} MiB`}
+          </Button>}
+        </>}</>:
         <p>{update.latest?"当前已是最新版本。":"GitHub 暂无已发布版本。"}</p>}
     </div></div>}
   </div>;
