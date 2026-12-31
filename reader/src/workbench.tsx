@@ -16,7 +16,7 @@ const token=location.hash.slice(1);
 const labels={codex:"Codex",agy:"Antigravity"};
 type Harness=keyof typeof labels;
 type Entry={key:string;harness:Harness;id:string;title:string;cwd:string;updated:string;source:string;version?:string;mode?:string;
-  project:string;membership:"explicit"|"path"|"outside"};
+  project:string;membership:"explicit"|"path"|"outside";parent?:string;subagent?:boolean;readable?:boolean;legacy?:boolean};
 type Project={key:string;harness:Harness;title:string;roots:string[]};
 type RecordRow={key:string;kind:string;text:string;time:string;source:string;turn:string;raw?:unknown};
 type Line={id:string;thread:string;title:string;relation:string;path:string;missing?:boolean;fork?:string;base?:{end_ordinal_exclusive?:number}};
@@ -91,6 +91,7 @@ function Workbench(){
   const [err,setErr]=useState("");
   const [query,setQuery]=useState("");
   const [provider,setProvider]=useState("");
+  const [showSubagents,setShowSubagents]=useState(false);
   const [showChain,setShowChain]=useState(false);
   const [editor,setEditor]=useState<RecordRow|null>(null);
   const [text,setText]=useState("");
@@ -101,13 +102,18 @@ function Workbench(){
   const candidates=useMemo(()=>{
     const needle=query.trim().toLocaleLowerCase();
     return items.filter(i=>(!provider||provider===i.harness)
+        && (showSubagents||!i.subagent)
         && [i.title,i.id,i.cwd,projectMap.get(i.project)?.title].join(" ").toLocaleLowerCase().includes(needle))
       .sort((a,b)=>Date.parse(b.updated)-Date.parse(a.updated));
-  },[items,query,provider,projectMap]);
+  },[items,query,provider,projectMap,showSubagents]);
   const shown=useMemo(()=>candidates.filter(i=>!projectFilter||projectFilter===(i.project||i.harness+":outside")),
     [candidates,projectFilter]);
   const selectedItem=items.find(i=>i.key===selected?.key);
   const selectedProject=projectMap.get(selectedItem?.project||"");
+  const children=useMemo(()=>selectedItem?.harness==="agy"
+    ? items.filter(i=>i.harness==="agy"&&i.subagent&&i.parent===selectedItem.id)
+      .sort((a,b)=>Date.parse(b.updated)-Date.parse(a.updated))
+    : [],[items,selectedItem]);
   const activeProject=projectMap.get(projectFilter);
   const messages=useMemo(()=>data?.rows.map(format)||[],[data]);
   useEffect(()=>{
@@ -183,6 +189,10 @@ function Workbench(){
           setProvider(next);
           if(next&&projectFilter&&!projectFilter.startsWith(next+":"))setProjectFilter("");
         }}><option value="">全部应用</option><option value="codex">Codex</option><option value="agy">Antigravity</option></select>
+        {provider!=="codex"&&<label className="workbench-subagent-toggle">
+          <input type="checkbox" checked={showSubagents} onChange={e=>setShowSubagents(e.target.checked)}/>
+          显示子代理
+        </label>}
       </div>
       <div className="workbench-list-body">
         <ProjectTree projects={projects} items={candidates} provider={provider} filter={projectFilter} onSelect={setProjectFilter}/>
@@ -196,7 +206,8 @@ function Workbench(){
             {shown.length===0&&<p className="workbench-empty">当前筛选下没有会话。</p>}
             {shown.map((i,index)=><SessionItem key={i.key} session={meta(i)} showAppIcon={!provider} showDir
               projectLabel={membershipLabel(i,projectMap.get(i.project))}
-              projectKind={i.membership} selectionMode={false} isChecked={false} searchQuery={query}
+              projectKind={i.membership} recordLabel={i.subagent?"子代理":i.readable===false?(i.legacy?"旧版记录":"只有索引"):undefined}
+              selectionMode={false} isChecked={false} searchQuery={query}
               launchTerminal={null} bordered={index!==0} openButtonId={"open-"+i.id}
               onOpen={()=>open(i.key)} onToggleChecked={()=>{}} onStartSelect={()=>{}} onLaunch={()=>{}}
               onCopyResume={()=>copy(i.id)} onCopyId={()=>copy(i.id)} onCopySource={()=>copy(i.source)}
@@ -212,6 +223,7 @@ function Workbench(){
           setSelected(null);
         }}><Folder size={14}/>{membershipLabel(selectedItem,selectedProject)}</button>
         <Button variant="ghost" size="sm" onClick={()=>setShowChain(v=>!v)}><GitFork size={15}/> 历史链</Button>
+        {children.length>0&&<Button variant="ghost" size="sm" onClick={()=>setShowChain(true)}>子代理 {children.length}</Button>}
         {(data?.issues||[]).map(t=><span key={t}>{t}</span>)}
       </div>
       <div className="workbench-reader-body">
@@ -222,7 +234,15 @@ function Workbench(){
           onPrev={()=>open(shown[navIndex-1].key)} onNext={()=>open(shown[navIndex+1].key)} onBack={()=>setSelected(null)}
           onLaunch={()=>{}} onCopy={copy} onOpenTerminalSettings={()=>{}} onReload={()=>setStreamAttempt(v=>v+1)}
           onDelete={()=>toast.info("会话删除在原应用中执行。")} onWorkbenchRow={rowAction}/>
-        {showChain&&<aside className="workbench-chain"><h2>历史链</h2>{data?.lineage.map((v,i)=><section key={v.id+i}>
+        {showChain&&<aside className="workbench-chain">
+          {children.length>0&&<details open className="workbench-subagent-list">
+            <summary>子代理 · {children.length}</summary>
+            {children.map(child=><button key={child.key} type="button" title={child.id}
+              onClick={()=>{open(child.key);setShowChain(true);}}>
+              <span>{child.title}</span><code>{child.id.slice(0,8)}</code>
+            </button>)}
+          </details>}
+          <h2>历史链</h2>{data?.lineage.map((v,i)=><section key={v.id+i}>
           <strong>{v.relation}{v.missing?" · 文件缺失":""}</strong><span>{v.title}</span><code>{v.id}</code>
           {v.base?.end_ordinal_exclusive!=null&&<span>基底边界 · {v.base.end_ordinal_exclusive}</span>}
           {v.fork&&<code>逻辑源 · {v.fork}</code>}

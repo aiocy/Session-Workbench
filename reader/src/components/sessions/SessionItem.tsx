@@ -62,6 +62,7 @@ interface SessionItemProps {
   /** 按时间模式在第二行先写项目目录名 */
   showDir: boolean;
   projectLabel?: string;
+  recordLabel?: string;
   projectKind?: "explicit" | "path" | "outside";
   selectionMode: boolean;
   isChecked: boolean;
@@ -89,6 +90,7 @@ export function SessionItem({
   showAppIcon,
   showDir,
   projectLabel,
+  recordLabel,
   projectKind,
   selectionMode,
   isChecked,
@@ -128,12 +130,13 @@ export function SessionItem({
     ? getBaseName(session.projectDir)
     : t("sessionManager.unknownDirectory", { defaultValue: "未知目录" });
   const hasMeta =
-    showDir || Boolean(projectLabel || snippet || lastText) || archived || blocked;
+    showDir || Boolean(projectLabel || recordLabel || snippet || lastText) || archived || blocked;
   const appId = isSessionAppId(session.providerId) ? session.providerId : null;
 
   const tip = [
     title,
     projectLabel,
+    recordLabel,
     session.projectDir,
     snippet ?? lastText,
     t("sessionManager.rowTimes", {
@@ -251,6 +254,7 @@ export function SessionItem({
                 {projectLabel}
               </span>
             )}
+            {recordLabel&&<span className="session-project-label">{recordLabel}</span>}
             {snippet ? (
               <span className="min-w-0 truncate">
                 {t("sessionManager.contentHitPrefix", {

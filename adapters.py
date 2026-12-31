@@ -96,6 +96,31 @@ def directory_name(path):
     return posixpath.basename(path.replace("\\","/").rstrip("/"))
 
 
+def agy_transcript(sid):
+    logs=AGY/"brain"/sid/".system_generated/logs"
+    return next((logs/name for name in ("transcript_full.jsonl","transcript.jsonl") if (logs/name).is_file()),None)
+
+
+def agy_title(sid,title,preview,agent,subagent,transcript):
+    stored=(title or "").strip()
+    if stored:
+        return stored
+    if subagent:
+        label={"browser":"浏览器","research":"研究","self":"通用"}.get(agent,agent)
+        return f"{label}子代理" if label else "子代理"
+    prompt=" ".join(strip_prompt(preview or "").split())
+    if not prompt and transcript:
+        try:
+            for _,row in records(transcript):
+                if row.get("type")=="USER_INPUT" and isinstance(row.get("content"),str):
+                    prompt=" ".join(strip_prompt(row["content"]).split())
+                    if prompt:
+                        break
+        except OSError:
+            pass
+    return (prompt[:78]+("…" if len(prompt)>78 else "")) if prompt else f"未命名会话 · {sid[:8]}"
+
+
 def codex_names():
     file=CODEX/"session_index.jsonl"
     indexed={}
@@ -341,8 +366,9 @@ class Catalog:
                 columns={r[1] for r in connection.execute("pragma table_info(conversation_summaries)")}
         else:
             columns=set()
-        project_field="project_id" if "project_id" in columns else "''"
-        query = f"select conversation_id,title,last_modified_time,workspace_uris,parent_conversation_id,raw_summary,{project_field} from conversation_summaries"
+        optional=("project_id","preview","agent_name","nesting_depth")
+        selected=",".join(name if name in columns else ("0" if name=="nesting_depth" else "''") for name in optional)
+        query = f"select conversation_id,title,last_modified_time,workspace_uris,parent_conversation_id,raw_summary,{selected} from conversation_summaries"
         for file in (AGY.parent/"config/projects").glob("*.json"):
             try:
                 value=safe_json(file.read_bytes())
@@ -358,7 +384,7 @@ class Catalog:
             key="agy:"+pid
             self.projects[key]=dict(key=key,harness="agy",title=title.strip(),roots=roots)
         for row in db_rows(db, query):
-            sid, title, stamp, paths, parent, raw, pid = row
+            sid, title, stamp, paths, parent, raw, pid, preview, agent, depth = row
             fork = next(iter(UUID.findall(proto_fields(raw).get(24,b"").decode("utf-8","replace"))),"")
             if not UUID.fullmatch(sid):
                 continue
@@ -374,15 +400,25 @@ class Catalog:
                     if path_key(workspace) not in known_roots:
                         meta["roots"].append(workspace)
                         known_roots.add(path_key(workspace))
-            self.entries[key] = dict(key=key, harness="agy", id=sid, title=title or sid, project=project,
+            child=bool(parent or depth or agent)
+            transcript=agy_transcript(sid)
+            legacy=path.with_suffix(".pb")
+            source=path if path.is_file() else (transcript or (legacy if legacy.is_file() else path))
+            self.entries[key] = dict(key=key, harness="agy", id=sid,
+                title=agy_title(sid,title,preview,agent,child,transcript), project=project,
                 membership="explicit" if project else "outside", cwd=" · ".join(roots), updated=stamp,
-                source=str(path), parent=parent or "", fork=fork, archived=False)
+                source=str(source), parent=parent or "", fork=fork, archived=False, subagent=child,
+                agent=agent or "", readable=path.is_file() or transcript is not None,
+                legacy=source==legacy)
         for path in (AGY / "brain").glob("*/.system_generated/logs/transcript*.jsonl"):
             sid = path.parents[2].name
             if UUID.fullmatch(sid):
                 key = "agy:" + sid
-                self.entries.setdefault(key, dict(key=key, harness="agy", id=sid, title=sid,
-                    cwd="", updated=now_text(path.stat().st_mtime), source=str(path), parent="", project="", membership="outside", archived=False))
+                if key not in self.entries:
+                    self.entries[key] = dict(key=key, harness="agy", id=sid,
+                        title=agy_title(sid,"","","",False,path), cwd="", updated=now_text(path.stat().st_mtime),
+                        source=str(path), parent="", project="", membership="outside", archived=False,
+                        subagent=False, readable=True, legacy=False)
 
     def version(self, version):
         entry=self.physical.get(version)
@@ -404,13 +440,17 @@ class Catalog:
         if item["harness"] == "agy":
             result, seen = [], set()
             sid = item["id"]
+            relation="当前会话"
             while sid and sid not in seen and UUID.fullmatch(sid):
                 seen.add(sid)
                 path = AGY / "conversations" / (sid + ".db")
                 data = self.entries.get("agy:" + sid, {})
-                result.append(dict(id=sid, thread=sid, path=str(path), title=data.get("title", sid),
-                                   relation="当前会话" if len(result) == 0 else "源会话", missing=not path.is_file()))
-                sid = data.get("fork") or agy_parent(path) or data.get("parent", "")
+                result.append(dict(id=sid, thread=sid, path=data.get("source",str(path)), title=data.get("title", sid),
+                                   relation=relation, missing=not data.get("readable",path.is_file())))
+                fork=data.get("fork","")
+                parent=data.get("parent","")
+                sid=fork or parent or agy_parent(path)
+                relation="父会话" if parent and sid==parent else "源会话"
             return result
         result, seen = [], set()
         relation = "当前文件"
@@ -614,8 +654,7 @@ def agy_step(obj):
 def read_agy(item):
     sid = item["id"]
     db = AGY / "conversations" / (sid + ".db")
-    logs = AGY / "brain" / sid / ".system_generated/logs"
-    log = next((logs / n for n in ("transcript_full.jsonl", "transcript.jsonl") if (logs/n).is_file()), None)
+    log = agy_transcript(sid)
     rows, issues, seen, error_steps = [], [], set(), set()
     ceiling = None
     try:
@@ -635,6 +674,9 @@ def read_agy(item):
                 error_steps.add(idx)
             rows.append(event(f"a:log:{offset}",kind,body,obj.get("created_at"),log.name, str(idx) if idx is not None else "",obj))
     if not log:
+        if not db.is_file():
+            message="此会话仅有旧版 Antigravity .pb 记录，当前可查看索引中的标题和项目。" if item.get("legacy") else "本机索引有此会话，但没有找到可读的正文。"
+            return rows,[message]
         issues.append("此会话没有 JSONL，正在读取 Antigravity 会话数据库")
     try:
         query = """select idx,step_type,status,step_payload,error_details from steps order by idx"""

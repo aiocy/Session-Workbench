@@ -331,7 +331,7 @@ class Handler(BaseHTTPRequestHandler):
             versions=catalog().by_thread.get(item["id"],[]) if item["harness"]=="codex" else []
             self.send(dict(rows=lite,total=len(selected),page=page,cut=cut,issues=issues,item=item,
                            versions=versions,version=version,lineage=lineage,counts=collections.Counter(r["kind"] for r in visible)))
-        except (BrokenPipeError, ConnectionResetError):
+        except ConnectionError:
             pass
         except (ValueError,OSError,sqlite3.Error,AssertionError,StopIteration) as exc:
             self.send({"error":str(exc) or "当前会话的存储格式不受支持"},400)
