@@ -54,15 +54,18 @@ jobs:
       - name: Smoke test the packaged local reader
         shell: pwsh
         run: |
-          $engine = Start-Process -FilePath (Resolve-Path dist/session-workbench-engine.exe) -ArgumentList '--no-browser' -WindowStyle Hidden -RedirectStandardOutput engine.stdout -RedirectStandardError engine.stderr -PassThru
+          $launch = [Diagnostics.ProcessStartInfo]::new((Resolve-Path dist/session-workbench-engine.exe).Path)
+          $launch.ArgumentList.Add('--no-browser')
+          $launch.ArgumentList.Add('--exit-on-stdin-eof')
+          $launch.UseShellExecute = $false
+          $launch.CreateNoWindow = $true
+          $launch.RedirectStandardInput = $true
+          $launch.RedirectStandardOutput = $true
+          $engine = [Diagnostics.Process]::Start($launch)
           try {
-            $url = $null
-            for ($i = 0; $i -lt 120; $i++) {
-              if ($engine.HasExited) { throw 'Session engine exited on startup' }
-              $url = Get-Content -LiteralPath engine.stdout -TotalCount 1 -ErrorAction SilentlyContinue
-              if ($url -like 'http://127.0.0.1:*') { break }
-              Start-Sleep -Milliseconds 250
-            }
+            $ready = $engine.StandardOutput.ReadLineAsync()
+            if (!$ready.Wait(30000)) { throw 'Session engine did not start within 30 seconds' }
+            $url = $ready.Result
             if ($url -notlike 'http://127.0.0.1:*') { throw 'Session engine did not start' }
             $parts = $url.Split('#', 2)
             $index = Invoke-WebRequest -Uri $parts[0]
@@ -73,7 +76,12 @@ jobs:
             $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
             if ($update.current -ne $version) { throw 'Bundled update checker has the wrong version' }
           } finally {
-            if (!$engine.HasExited) { Stop-Process -Id $engine.Id }
+            $engine.StandardInput.Close()
+            if (!$engine.WaitForExit(15000)) {
+              $engine.Kill($true)
+              throw 'Session engine did not shut down when its parent closed the pipe'
+            }
+            $engine.Dispose()
           }
       - name: Build Tauri Windows installer
         shell: pwsh

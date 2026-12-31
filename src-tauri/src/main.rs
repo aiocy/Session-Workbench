@@ -1,35 +1,71 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod engine_job;
+
+use engine_job::EngineJob;
 use std::io::{BufRead, BufReader, Error, ErrorKind};
 use std::process::{Child, Command, Stdio};
 use std::sync::{mpsc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
-struct Engine(Mutex<Child>);
+struct Engine {
+    child: Child,
+    job: Option<EngineJob>,
+}
+
+impl Engine {
+    fn shutdown(&mut self) {
+        // The Python process receives EOF and drains requests. Waiting for the
+        // PyInstaller launcher also lets it clean up its temporary directory.
+        drop(self.child.stdin.take());
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline {
+            match self.child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+                Err(_) => break,
+            }
+        }
+        drop(self.job.take());
+        // Wait for the launcher even when closing the job had to stop it.
+        let _ = self.child.wait();
+    }
+}
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        if let Ok(child) = self.0.get_mut() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        self.shutdown();
     }
 }
 
 fn start_engine() -> Result<(Engine, tauri::Url), Box<dyn std::error::Error>> {
+    use std::os::windows::process::CommandExt;
+
     let mut path = std::env::current_exe()?;
     path.set_file_name("session-workbench-engine.exe");
-    let mut command = Command::new(path);
-    command.arg("--no-browser").stdout(Stdio::piped()).stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
+    let job = EngineJob::new()?;
+    let mut child = Command::new(path)
+        .args(["--no-browser", "--exit-on-stdin-eof"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(0x08000000)
+        .spawn()?;
+    if let Err(error) = job.attach(&child) {
+        // Even if the launcher has already spawned Python, EOF also reaches it.
+        drop(child.stdin.take());
+        return Err(error.into());
     }
-    let mut child = command.spawn()?;
-    let stdout = child.stdout.take().ok_or_else(|| Error::other("Engine output unavailable"))?;
-    let engine = Engine(Mutex::new(child));
+    let mut engine = Engine {
+        child,
+        job: Some(job),
+    };
+    let stdout = engine
+        .child
+        .stdout
+        .take()
+        .ok_or_else(|| Error::other("Engine output unavailable"))?;
     let (send, recv) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
@@ -50,7 +86,7 @@ fn main() {
     let app = tauri::Builder::default()
         .setup(|app| {
             let (engine, url) = start_engine()?;
-            app.manage(engine);
+            app.manage(Mutex::new(Some(engine)));
             WebviewWindowBuilder::new(app, "reader", WebviewUrl::External(url))
                 .title("Session Workbench")
                 .inner_size(1320.0, 860.0)
@@ -62,11 +98,9 @@ fn main() {
         .expect("Failed to initialize Session Workbench");
     app.run(|handle, event| {
         if let tauri::RunEvent::Exit = event {
-            if let Some(engine) = handle.try_state::<Engine>() {
-                if let Ok(mut child) = engine.0.lock() {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                }
+            if let Some(state) = handle.try_state::<Mutex<Option<Engine>>>() {
+                let engine = state.lock().ok().and_then(|mut engine| engine.take());
+                drop(engine);
             }
         }
     });

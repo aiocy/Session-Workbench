@@ -379,8 +379,22 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("--no-browser",action="store_true")
+    parser.add_argument("--exit-on-stdin-eof",action="store_true")
     args=parser.parse_args()
+    if args.exit_on_stdin_eof and sys.stdin is None:
+        parser.error("--exit-on-stdin-eof requires a parent pipe")
     server=ThreadingHTTPServer(("127.0.0.1",0),Handler)
+    if args.exit_on_stdin_eof:
+        server.daemon_threads=False
+
+        def stop_on_parent_exit():
+            try:
+                while sys.stdin.buffer.read(4096):
+                    pass
+            finally:
+                server.shutdown()
+
+        threading.Thread(target=stop_on_parent_exit,daemon=True).start()
     url=f"http://127.0.0.1:{server.server_port}/#{TOKEN}"
     if sys.stdout:
         print(url,flush=True)
